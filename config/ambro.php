@@ -25,8 +25,14 @@ return [
     | API login and password issued by Ambro Express. The sandbox uses the
     | test web service (dev.api.ambro.opennet.pl), which has its own
     | accounts; the documentation publishes the test login "demo" / "demo".
-    | Read operations are retried "read_retries" times on connection errors
-    | and HTTP 502/503/504; shipments and pickups are never retried.
+    |
+    | Read operations (tracking, labels, waybills, manifests, service lists)
+    | are retried on connection errors, HTTP 5xx and HTTP 429 without
+    | Retry-After, with an exponential delay: "attempts" is the total number
+    | of tries (1 disables retrying), "sleep" the first delay in
+    | milliseconds. Shipments, pickups and cancellations are never retried.
+    | Set a log channel to record the operation URL, status and duration of
+    | every request; bodies, headers and credentials are never logged.
     |
     */
 
@@ -38,7 +44,14 @@ return [
 
     'timeout' => (int) env('AMBRO_TIMEOUT', 30),
 
-    'read_retries' => (int) env('AMBRO_READ_RETRIES', 2),
+    'retry' => [
+        'attempts' => (int) env('AMBRO_RETRY_ATTEMPTS', 3),
+        'sleep' => (int) env('AMBRO_RETRY_SLEEP', 200),
+    ],
+
+    'log' => [
+        'channel' => env('AMBRO_LOG_CHANNEL'),
+    ],
 
     /*
     |--------------------------------------------------------------------------
@@ -76,6 +89,28 @@ return [
         'person' => env('AMBRO_SENDER_PERSON'),
         'phone' => env('AMBRO_SENDER_PHONE'),
         'email' => env('AMBRO_SENDER_EMAIL'),
+    ],
+
+    /*
+    |--------------------------------------------------------------------------
+    | Status tracking
+    |--------------------------------------------------------------------------
+    |
+    | "php artisan ambro:track" reads the tracking of the given package
+    | numbers, or of the numbers returned by the resolver when none are
+    | given, and dispatches ShipmentStatusChanged when the current status
+    | code differs from the last one seen. The resolver is an invokable class
+    | resolved from the container that returns an iterable of package
+    | numbers, for example the shipments of undelivered orders. The last
+    | status of every number is kept in the given cache store for "ttl"
+    | seconds (30 days by default).
+    |
+    */
+
+    'tracking' => [
+        'resolver' => env('AMBRO_TRACKING_RESOLVER'),
+        'cache_store' => env('AMBRO_TRACKING_CACHE_STORE'),
+        'ttl' => (int) env('AMBRO_TRACKING_TTL', 60 * 60 * 24 * 30),
     ],
 
     /*

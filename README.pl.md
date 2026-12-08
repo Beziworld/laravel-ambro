@@ -182,12 +182,83 @@ Opcje połączenia nakładają się na wspólne, więc połączenie zawiera tylk
 | `InvalidShipment` | Naruszona udokumentowana reguła; nic nie jest wysyłane. |
 | `ApiException` | `responseCode` różny od 0 (`errorCode()`, `description()`), SOAP fault lub nieoczekiwany status HTTP (`httpStatus()`). |
 | `AuthenticationFailed` | Kody odpowiedzi 401, 2 lub 3 albo HTTP 401. |
-| `ConnectionFailed` | Brak połączenia z usługą. Odczyty są najpierw ponawiane (`AMBRO_READ_RETRIES`, domyślnie 2). |
+| `ConnectionFailed` | Brak połączenia z usługą. Odczyty są najpierw ponawiane (`AMBRO_RETRY_ATTEMPTS`, domyślnie 3 próby). |
 | `InvalidConfiguration` | Brak danych dostępowych lub nieznane połączenie. |
 
 Wszystkie wyjątki dziedziczą po `AmbroException`. `createShipment()`, `callPickup()` i anulowania nigdy nie są
 ponawiane: po timeoucie sprawdź panel Ambro, zanim wyślesz ponownie. Dowolną operację można też wywołać bezpośrednio:
 `Ambro::call('GetServices', [], read: true)`.
+
+## Śledzenie statusów
+
+Ambro Express nie oferuje webhooków statusów, dlatego `php artisan ambro:track` odpytuje operację GetTracking i wysyła zdarzenie
+`Beziworld\Ambro\Events\ShipmentStatusChanged`, gdy status paczki różni się od ostatnio widzianego (pierwsze odczytanie też jest
+zmianą). Zdarzenie zawiera `trackingNumber`, ostatnie zdarzenie `event` (`TrackingEvent`), `status`
+i `previousStatus` (kody statusów Ambro Express, np. `PKL`, `PDD`, `DOR`; `null` przy pierwszym odczycie), pełne `tracking` oraz nazwę połączenia `connection`.
+
+Usługa zwraca śledzenie jednej paczki na wywołanie. `--connection=nazwa` wybiera inne konto.
+
+```bash
+php artisan ambro:track AMB0001234567 AMB0001234568
+```
+
+Bez argumentów komenda śledzi numery zwrócone przez resolver: klasę wywoływalną (`__invoke`) pobieraną
+z kontenera, która zwraca iterowalną listę numerów.
+
+```php
+// config/ambro.php: 'tracking' => ['resolver' => App\Shipping\UndeliveredAmbroPackages::class, ...]
+final class UndeliveredAmbroPackages
+{
+    public function __invoke(): iterable
+    {
+        return Order::query()
+            ->whereNotNull('ambro_package_number')
+            ->whereNull('delivered_at')
+            ->where('shipped_at', '>=', now()->subDays(30))
+            ->lazy()
+            ->pluck('ambro_package_number');
+    }
+}
+
+// routes/console.php
+Schedule::command('ambro:track')->everyThirtyMinutes();
+```
+
+Ostatni status każdego numeru jest trzymany w `AMBRO_TRACKING_CACHE_STORE` (domyślny store, gdy puste) przez
+`AMBRO_TRACKING_TTL` sekund (30 dni). Błąd jednego numeru jest raportowany i nie zatrzymuje pozostałych; komenda
+kończy się wtedy kodem błędu. Status jest zapamiętywany dopiero po wysłaniu zdarzenia, więc listener, który rzucił
+wyjątek, dostanie zdarzenie ponownie przy następnym uruchomieniu.
+
+## Testy w aplikacji
+
+`Ambro::fake()` podmienia odpowiedzi Ambro Express na przygotowane dla endpointów testowego i produkcyjnego, według operacji SOAP, więc w testach działa
+prawdziwy klient, obiekty danych i buildery, bez połączenia z siecią. Asercje widzą tylko zapytania wysłane do
+Ambro Express.
+
+```php
+use Beziworld\Ambro\Facades\Ambro;
+use Beziworld\Ambro\Testing\AmbroFake;
+use Illuminate\Http\Client\Request;
+
+Ambro::fake();
+Ambro::fake(['GetTracking' => '<Status><OrderStatus><Code>DOR</Code></OrderStatus></Status>']);   // nadpisanie dowolnej operacji
+
+Ambro::assertShipmentCreated(fn (Request $request) => AmbroFake::values($request, 'ReferenceNumber') === ['ORDER-7']);
+Ambro::assertShipmentCancelled('AMB0001234567');
+Ambro::assertPickupCalled();
+Ambro::assertSentCount(3);
+Ambro::assertNothingSent();
+```
+
+## Niezawodność i diagnostyka
+
+- **Ponawianie:** odczyty (śledzenie, etykiety, listy przewozowe, manifesty, listy usług, dostępne podjazdy) są ponawiane po błędach połączenia, HTTP 5xx i HTTP 429 bez Retry-After, z rosnącym opóźnieniem
+  (`AMBRO_RETRY_ATTEMPTS=3`, `AMBRO_RETRY_SLEEP=200` ms, `1` wyłącza). Przesyłki, podjazdy i anulowania są wysyłane
+  dokładnie raz.
+- **Logi:** `AMBRO_LOG_CHANNEL` wskazuje kanał logów, do którego trafia metoda, URL, status i czas każdego
+  zapytania. Treść, nagłówki i dane dostępowe nigdy nie są logowane.
+- **Sprawdzenie połączenia:** `php artisan ambro:ping` (alias `ambro:services`) pobiera włączone usługi wywołaniem tylko do odczytu GetServicesInfo.
+- **About:** `php artisan about` pokazuje środowisko, obecność danych dostępowych, liczbę połączeń, resolver śledzenia i kanał logów.
 
 ## Uwagi
 

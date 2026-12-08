@@ -181,12 +181,86 @@ Connection options are merged over the shared ones, so a connection only lists w
 | `InvalidShipment` | A documented rule is broken; nothing is sent. |
 | `ApiException` | `responseCode` is not 0 (`errorCode()`, `description()`), a SOAP fault or an unexpected HTTP status (`httpStatus()`). |
 | `AuthenticationFailed` | Response codes 401, 2 or 3, or HTTP 401. |
-| `ConnectionFailed` | The service cannot be reached. Reads are retried first (`AMBRO_READ_RETRIES`, default 2). |
+| `ConnectionFailed` | The service cannot be reached. Reads are retried first (`AMBRO_RETRY_ATTEMPTS`, default 3 attempts). |
 | `InvalidConfiguration` | Missing credentials or an unknown connection. |
 
 All exceptions extend `AmbroException`. `createShipment()`, `callPickup()` and cancellations are never retried: after a
 timeout check the Ambro panel before sending again. Any operation can also be called directly with
 `Ambro::call('GetServices', [], read: true)`.
+
+## Status tracking
+
+Ambro Express offers no status webhooks, so `php artisan ambro:track` polls the GetTracking operation and dispatches
+`Beziworld\Ambro\Events\ShipmentStatusChanged` whenever the status of a package differs from the last one seen
+(the first sighting counts as a change). The event carries `trackingNumber`, the latest `event`
+(`TrackingEvent`), `status` and `previousStatus` (Ambro Express status codes such as `PKL`, `PDD`, `DOR`, `null` on the first sighting), the full `tracking` and the `connection` name.
+
+The web service tracks one package per call. Use `--connection=name` for another account.
+
+```bash
+php artisan ambro:track AMB0001234567 AMB0001234568
+```
+
+Without arguments the command tracks the numbers returned by a resolver: an invokable class resolved from the
+container that returns an iterable of tracking numbers.
+
+```php
+// config/ambro.php: 'tracking' => ['resolver' => App\Shipping\UndeliveredAmbroPackages::class, ...]
+final class UndeliveredAmbroPackages
+{
+    public function __invoke(): iterable
+    {
+        return Order::query()
+            ->whereNotNull('ambro_package_number')
+            ->whereNull('delivered_at')
+            ->where('shipped_at', '>=', now()->subDays(30))
+            ->lazy()
+            ->pluck('ambro_package_number');
+    }
+}
+
+// routes/console.php
+Schedule::command('ambro:track')->everyThirtyMinutes();
+```
+
+The last status of every number is kept in `AMBRO_TRACKING_CACHE_STORE` (the default store when empty) for
+`AMBRO_TRACKING_TTL` seconds (30 days). A failure for one number is reported and does not stop the others; the
+command then exits with a failure code. A status is remembered only after the event was dispatched, so a failing
+listener gets the event again on the next run.
+
+## Testing your application
+
+`Ambro::fake()` replaces Ambro Express responses with canned ones for the test and production endpoints, selected by SOAP operation, so the real client, its
+data objects and builders run in your tests without network access. Assertions see only requests sent to
+Ambro Express.
+
+```php
+use Beziworld\Ambro\Facades\Ambro;
+use Beziworld\Ambro\Testing\AmbroFake;
+use Illuminate\Http\Client\Request;
+
+Ambro::fake();                                                     // shipment, labels, tracking, pickups, services
+Ambro::fake(['GetTracking' => '<Status><OrderStatus><Code>DOR</Code></OrderStatus></Status>']);   // override any operation
+
+$this->post('/orders/7/ship');
+
+Ambro::assertShipmentCreated(fn (Request $request) => AmbroFake::values($request, 'ReferenceNumber') === ['ORDER-7']);
+Ambro::assertShipmentCancelled('AMB0001234567');
+Ambro::assertPickupCalled();
+Ambro::assertSentCount(3);
+Ambro::assertNothingSent();
+```
+
+## Reliability and diagnostics
+
+- **Retries:** reads (tracking, labels, waybills, manifests, service lists, available pickups) are retried after connection errors, HTTP 5xx and HTTP 429 without Retry-After, with an exponential delay
+  (`AMBRO_RETRY_ATTEMPTS=3`, `AMBRO_RETRY_SLEEP=200` ms, `1` disables it). Shipments, pickups and cancellations are sent
+  exactly once.
+- **Logging:** set `AMBRO_LOG_CHANNEL` to a log channel to record the method, URL, status and duration of every
+  request. Bodies, headers and credentials are never logged.
+- **Health check:** `php artisan ambro:ping` (alias of `ambro:services`) lists the enabled services with the read-only GetServicesInfo call.
+- **About:** `php artisan about` shows the environment, whether credentials are set, the number of connections, the tracking resolver and
+  the log channel.
 
 ## Notes
 

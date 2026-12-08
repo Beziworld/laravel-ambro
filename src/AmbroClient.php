@@ -18,25 +18,27 @@ use Beziworld\Ambro\Exceptions\ApiException;
 use Beziworld\Ambro\Exceptions\AuthenticationFailed;
 use Beziworld\Ambro\Exceptions\ConnectionFailed;
 use Beziworld\Ambro\Exceptions\InvalidShipment;
+use Beziworld\Ambro\Support\HttpLogger;
+use Beziworld\Ambro\Support\RetryPolicy;
 use Beziworld\Ambro\Support\Soap;
 use DateTimeInterface;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\Factory as HttpFactory;
 use Illuminate\Http\Client\Response;
+use Illuminate\Support\Sleep;
+use Psr\Log\LoggerInterface;
 
 /**
  * Client of the Ambro Express SOAP web service (api.asmx) for one account.
  *
  * Every operation sends the AuthToken of the account and checks the
  * responseCode of the result (0 means success). Read operations are
- * retried on connection errors and HTTP 502, 503 and 504; operations that
- * create or cancel something are never retried.
+ * retried on connection errors, HTTP 5xx and HTTP 429 without Retry-After,
+ * with an exponential delay; operations that create or cancel something
+ * are never retried.
  */
 final class AmbroClient
 {
-    /** @var list<int> */
-    private const array RETRYABLE_STATUSES = [502, 503, 504];
-
     /** @var list<int> */
     private const array AUTHENTICATION_CODES = [2, 3, 401];
 
@@ -44,6 +46,7 @@ final class AmbroClient
         private readonly HttpFactory $http,
         private readonly AmbroConfig $config,
         private readonly ?string $connection = null,
+        private readonly ?LoggerInterface $logger = null,
     ) {}
 
     public function config(): AmbroConfig
@@ -290,20 +293,30 @@ final class AmbroClient
 
         while (true) {
             try {
-                $response = $this->http->createPendingRequest()
+                $request = $this->http->createPendingRequest();
+
+                if ($this->logger !== null) {
+                    $request->withMiddleware(HttpLogger::middleware($this->logger, 'Ambro'));
+                }
+
+                $response = $request
                     ->timeout($this->config->timeout)
                     ->withHeaders(['SOAPAction' => '"' . AmbroConfig::NAMESPACE . $operation . '"'])
                     ->withBody($envelope, 'text/xml; charset=utf-8')
                     ->post($this->config->endpoint());
             } catch (ConnectionException $exception) {
                 if ($attempt++ < $retries) {
+                    Sleep::usleep($this->config->retryPolicy()->delay($attempt) * 1000);
+
                     continue;
                 }
 
                 throw ConnectionFailed::during($operation, $exception);
             }
 
-            if (in_array($response->status(), self::RETRYABLE_STATUSES, true) && $attempt++ < $retries) {
+            if (RetryPolicy::isTransientResponse($response) && $attempt++ < $retries) {
+                Sleep::usleep($this->config->retryPolicy()->delay($attempt) * 1000);
+
                 continue;
             }
 

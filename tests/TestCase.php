@@ -34,7 +34,9 @@ abstract class TestCase extends Orchestra
         $app['config']->set('ambro.username', 'demo');
         $app['config']->set('ambro.password', 'demo');
         $app['config']->set('ambro.sandbox', true);
-        $app['config']->set('ambro.read_retries', 1);
+        $app['config']->set('ambro.retry.attempts', 2);
+        $app['config']->set('ambro.retry.sleep', 1);
+        $app['config']->set('cache.default', 'array');
         $app['config']->set('ambro.sender', [
             'name' => 'ACME Sp. z o.o.',
             'address' => 'ul. Prosta 1',

@@ -7,6 +7,7 @@ namespace Beziworld\Ambro;
 use Beziworld\Ambro\Data\Location;
 use Beziworld\Ambro\Enums\LabelFormat;
 use Beziworld\Ambro\Exceptions\InvalidConfiguration;
+use Beziworld\Ambro\Support\RetryPolicy;
 
 /**
  * Validated, immutable configuration of one Ambro Express account.
@@ -23,6 +24,10 @@ final readonly class AmbroConfig
 
     public const string SANDBOX_ENDPOINT = 'http://dev.api.ambro.opennet.pl/api.asmx';
 
+    /**
+     * @param int $readRetries Additional attempts of read operations (retry.attempts minus one).
+     * @param int $retrySleep Delay before the first retry in milliseconds, doubled for every next one.
+     */
     public function __construct(
         public string $username,
         #[\SensitiveParameter]
@@ -35,6 +40,7 @@ final readonly class AmbroConfig
         public ?Location $sender = null,
         public int $readRetries = 2,
         public ?string $endpoint = null,
+        public int $retrySleep = 200,
     ) {}
 
     /**
@@ -47,6 +53,10 @@ final readonly class AmbroConfig
         $string = static fn(string $key): ?string => is_scalar($config[$key] ?? null) && trim((string) $config[$key]) !== '' ? trim((string) $config[$key]) : null;
         $sender = is_array($config['sender'] ?? null) ? Location::fromArray($config['sender']) : null;
         $format = $string('label_format');
+        $retry = is_array($config['retry'] ?? null) ? $config['retry'] : [];
+
+        // The flat "read_retries" key only exists in configuration files published by earlier releases.
+        $attempts = is_numeric($config['read_retries'] ?? null) ? (int) $config['read_retries'] + 1 : (is_numeric($retry['attempts'] ?? null) ? (int) $retry['attempts'] : 3);
 
         return new self(
             username: $string('username') ?? throw InvalidConfiguration::missing('username', 'AMBRO_USERNAME'),
@@ -57,9 +67,18 @@ final readonly class AmbroConfig
             labelFormat: $format !== null ? (LabelFormat::tryFrom(strtoupper($format)) ?? LabelFormat::Pdf) : LabelFormat::Pdf,
             currency: ($currency = $string('currency')) !== null ? strtoupper($currency) : null,
             sender: $sender !== null && $sender->name !== '' ? $sender : null,
-            readRetries: is_numeric($config['read_retries'] ?? null) ? max(0, (int) $config['read_retries']) : 2,
+            readRetries: max(0, $attempts - 1),
             endpoint: $string('endpoint'),
+            retrySleep: is_numeric($retry['sleep'] ?? null) ? max(0, (int) $retry['sleep']) : 200,
         );
+    }
+
+    /**
+     * Retry rules for read operations.
+     */
+    public function retryPolicy(): RetryPolicy
+    {
+        return new RetryPolicy($this->readRetries + 1, $this->retrySleep);
     }
 
     public function endpoint(): string

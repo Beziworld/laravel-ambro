@@ -7,6 +7,7 @@ namespace Beziworld\Ambro;
 use Beziworld\Ambro\Exceptions\InvalidConfiguration;
 use Illuminate\Contracts\Config\Repository as Config;
 use Illuminate\Http\Client\Factory as HttpFactory;
+use Psr\Log\LoggerInterface;
 
 /**
  * Resolves Ambro Express clients for any number of accounts.
@@ -28,6 +29,7 @@ final class AmbroManager
     public function __construct(
         private readonly HttpFactory $http,
         private readonly Config $config,
+        private readonly ?LoggerInterface $logger = null,
     ) {}
 
     /**
@@ -39,7 +41,7 @@ final class AmbroManager
     {
         $name ??= $this->getDefaultConnection();
 
-        return $this->clients[$name] ??= new AmbroClient($this->http, $this->configFor($name), $name);
+        return $this->clients[$name] ??= new AmbroClient($this->http, $this->configFor($name), $name, $this->logger);
     }
 
     /**
@@ -49,7 +51,7 @@ final class AmbroManager
      */
     public function using(AmbroConfig|array $config): AmbroClient
     {
-        return new AmbroClient($this->http, $config instanceof AmbroConfig ? $config : AmbroConfig::fromArray(self::merge($this->shared(), $config)));
+        return new AmbroClient($this->http, $config instanceof AmbroConfig ? $config : AmbroConfig::fromArray(self::merge($this->shared(), $config)), logger: $this->logger);
     }
 
     public function getDefaultConnection(): string

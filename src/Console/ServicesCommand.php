@@ -10,11 +10,16 @@ use Illuminate\Console\Command;
 
 /**
  * Lists the services and additional services enabled for an account; a read-only connection check.
+ *
+ * The command also serves as the "ambro:ping" health check.
  */
 final class ServicesCommand extends Command
 {
     /** @var string */
     protected $signature = 'ambro:services {--connection= : Connection name from config/ambro.php}';
+
+    /** @var array<string> */
+    protected $aliases = ['ambro:ping'];
 
     /** @var string */
     protected $description = 'List the Ambro Express services enabled for the account';
