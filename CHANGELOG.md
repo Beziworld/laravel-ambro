@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Removed a total weight check that could never fail, since every parcel must already weigh more than 0 kg.
+
 ## [1.1.0] - 2026-12-08
 
 ### Added

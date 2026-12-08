@@ -61,7 +61,6 @@ final readonly class Shipment
             throw InvalidShipment::because('at least one parcel is required.');
         }
 
-        $total = 0.0;
         $palettes = 0;
 
         foreach ($this->parcels as $index => $parcel) {
@@ -75,16 +74,11 @@ final readonly class Shipment
                 throw InvalidShipment::because(sprintf('parcel #%d of type %s exceeds %s kg.', $index + 1, $parcel->type->value, Values::measure($limit)));
             }
 
-            $total += $parcel->weight;
             $palettes += $parcel->type === ParcelType::Palette ? 1 : 0;
         }
 
         if ($palettes > 0 && $palettes < count($this->parcels)) {
             throw InvalidShipment::because('palette and non-palette parcels cannot be mixed.');
-        }
-
-        if ($total <= 0) {
-            throw InvalidShipment::because('the total weight must be greater than 0.');
         }
 
         if (count($this->additionalServices) !== count(array_unique($this->additionalServices))) {
